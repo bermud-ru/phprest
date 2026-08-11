@@ -22,7 +22,7 @@ class ACL
     protected $groups = [];
     protected $user_object = [];
 
-    const default = ['user_id'=>'user_id','gorop_idx'=>'group_idx','params'=>[]];
+    const default = ['user_id'=>'user_id','group_idx'=>'group_idx','params'=>[]];
     const user_param = ['name'=>'user_id', 'type'=>'int', 'default'=> null];
     const group_param = ['name'=>'group_idx', 'type'=>'int', 'default'=> null];
 

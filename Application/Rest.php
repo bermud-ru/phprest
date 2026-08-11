@@ -315,7 +315,7 @@ class Rest extends \Application\Request
                     if ($opt & \Application\Request::BASE64) $this->COOKIE[$key] = base64_decode($p);
                     if ($opt & \Application\Request::OBJECT) {
                         $p = json_decode($this->COOKIE[$key] ?? $p, false, 512, JSON_INVALID_UTF8_IGNORE);
-                        if (json_last_error() === JSON_ERROR_NONE) $this->COOKIE[$key] = null;
+                        if (json_last_error() === JSON_ERROR_NONE) $this->COOKIE[$key] = $p;
                     }
                     if ($opt === \Application\Request::DEFAULT) $this->COOKIE[$key] = \Application\Parameter::ize($p);
                 }
