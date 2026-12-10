@@ -13,7 +13,7 @@
 
 namespace Application;
 
-#[AllowDynamicProperties]
+#[\AllowDynamicProperties]
 class ACL
 {
 //    protected $opt = [];
@@ -65,9 +65,10 @@ class ACL
      */
     public function g(bool $named = true)
     {
-        if (empty($this->group_idx)) return null;
+        if (empty($this->group_idx) || !($this->group_idx instanceof \Application\Parameter)) return null;
 
         $group_id = $this->group_idx->__toInt();
+        if ($group_id === null) return null;
 
         if ($named) {
             $groups = array_flip($this->groups);
@@ -107,7 +108,8 @@ class ACL
     public function wring (array $a, $opt = \Application\PDA::QUERY_ARRAY_SEQUENCE): \Application\Parameter
     {
         $s = ['src' => []]; $type = 'array';
-        if (isset($a[$this->g()])) foreach ($a[$this->g()] as $v) {
+        $g = $this->g();
+        if ($g !== null && isset($a[$g])) foreach ($a[$g] as $v) {
             if (is_array($v)) {
                 $s['src'] = array_merge($s['src'], $v);
             } else {
@@ -141,7 +143,8 @@ class ACL
      */
     public function __sleep(): array
     {
-        return [ 'ACL' => \Application\Parameter::ize($this) ];
+        // __sleep() должен возвращать список имён свойств
+        return ['user_id', 'group_idx', 'groups', 'user_object'];
     }
 
     /**
@@ -149,7 +152,7 @@ class ACL
      * @return array
      */
     public function __debugInfo() {
-        return [ 'ACL' => \Application\Parameter::ize($this) ];
+        return ['user_id' => $this->u(), 'group' => $this->g(), 'groups' => $this->groups];
     }
 
 }

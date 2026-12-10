@@ -12,7 +12,7 @@
 
 namespace Application;
 
-#[AllowDynamicProperties]
+#[\AllowDynamicProperties]
 class View extends \Application\PHPRoll
 {
     private $is_jscript = false;
@@ -28,22 +28,26 @@ class View extends \Application\PHPRoll
         if (!isset($params['id']) && !isset($params['name'])) throw new \Exception('Application\View::script() - необходимо определить id или name!');
         $id = $params['id'] ?? $params['name'];
         if (empty($id)) trigger_error("Application\View::script(...) пустой идентификатор скрипта", E_USER_WARNING);
-        $charset = isset($params['charset']) ? 'charset="'.$params['charset'].'"' : '';
-        $arguments = isset($params['arguments']) ? 'arguments="'.htmlspecialchars($params['arguments'],ENT_QUOTES).'"' : '';
-        $before = isset($params['before']) ? 'before="'.htmlspecialchars($params['before'],ENT_QUOTES).'"' : '';
-        $after = isset($params['after']) ? 'after="'.htmlspecialchars($params['after'],ENT_QUOTES).'"' : '';
+        // все значения попадают в HTML-атрибуты — экранируем (раньше $id и charset выводились как есть)
+        $e = function ($v) { return htmlspecialchars((string) $v, ENT_QUOTES); };
+        $id = $e($id);
+        $charset = isset($params['charset']) ? 'charset="'.$e($params['charset']).'"' : '';
+        $arguments = isset($params['arguments']) ? 'arguments="'.$e($params['arguments']).'"' : '';
+        $before = isset($params['before']) ? 'before="'.$e($params['before']).'"' : '';
+        $after = isset($params['after']) ? 'after="'.$e($params['after']).'"' : '';
         $opt = $params['opt'] ?? [];
         $vars = '';
         $a = array_intersect_key( $params, array_flip( preg_grep( '/^tmpl\-.*/i', array_keys( $params ))));
-        if (count($a)) array_walk($a, function(&$item, $key) use(&$vars) { $vars = $key.'="'.htmlspecialchars($item,ENT_QUOTES).'" '; });
+        // было `$vars = ...` — в атрибутах оставался только последний tmpl-*
+        if (count($a)) foreach ($a as $key => $item) { $vars .= preg_replace('/[^a-zA-Z0-9_\-]/', '', $key).'="'.$e($item).'" '; }
         $content =<<<EOT
 <script id="$id" type="text/x-template" $charset $arguments $vars $before $after>
 EOT;
-        if ($params['src']) {
+        if (!empty($params['src'])) {
             $opt =  $opt + ['script'=>null,'ext'=>''];
             $content .= $this->context($params['src'], $opt);
         }
-        else if ($params['code'] || $params['body']) $content .= $params['code'] ?? $params['body'];
+        else if (!empty($params['code']) || !empty($params['body'])) $content .= $params['code'] ?? $params['body'];
         else trigger_error("Application\View::script([name='$id']) пустой скрипт", E_USER_WARNING);
         $content .= "</script>";
 
@@ -78,7 +82,8 @@ EOT;
             if ($this->is_jscript) {
                 \Application\IO::console_error($e,['','']);
             } else {
-                return $this->context($this->cfg->str('404'), $option);
+                // у Jsonb нет метода str() — вызов приводил к исключению
+                return $this->context($this->cfg->get('404', '404.phtml'), $option);
             }
         }
 
@@ -113,7 +118,8 @@ EOT;
     public function getPattern(array $opt)
     {
         if ($this->query_type == '@') { $opt['script'] = null; }
-        return parent::tpl(array_filter(explode("/", substr($this->uri, 1))), $opt);
+        // $this->path — сегменты без '', '.', '..' (array_filter() выбрасывал сегмент "0" и пропускал '..')
+        return parent::tpl($this->path, $opt);
     }
 
     /**
@@ -123,8 +129,9 @@ EOT;
      * @return bool
      */
     public function is($type){
-        if (is_array($type)) return in_array(strtoupper($_SERVER['REQUEST_METHOD']), $type);
-        return strtoupper($type) == strtoupper($_SERVER['REQUEST_METHOD']);
+        $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+        if (is_array($type)) return in_array($method, array_map('strtoupper', $type), true);
+        return strtoupper($type) === $method;
     }
 
     /**
@@ -137,9 +144,17 @@ EOT;
     static public function php2js($v, $def='null', array $stat = ['error','warn'])
     {
         if ($v === null || $v === '') return $def;
-        $data = \Application\Parameter::ize($v,\Application\PDA::STRING_TO_OBJECT|\Application\PDA::QUERY_STRING_QUOTES|\PDO::NULL_EMPTY_STRING|\Application\PDA::ARRAY_STRINGIFY);
-        if (count($stat) && is_array($v) && isset($v['result']) && in_array($v['result'], $stat))
-            return "function() { console.{$v['result']}(`{$v['message']}`); return str2json($data) }();";
+        // Данные встраиваются в <script>: раньше строка шла без экранирования (кавычка/перевод строки ломали скрипт,
+        // `</script>` и `${...}` в сообщении — XSS). Теперь JSON -> строковый литерал JS с HEX-экранированием.
+        $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_PARTIAL_OUTPUT_ON_ERROR;
+        $text = is_string($v) ? $v : json_encode($v, $flags);
+        if ($text === false) return $def;
+        $data = json_encode($text, $flags);
+        if (count($stat) && is_array($v) && isset($v['result']) && in_array($v['result'], $stat, true)) {
+            $level = in_array($v['result'], ['error', 'warn'], true) ? $v['result'] : 'log';
+            $message = json_encode(is_scalar($v['message'] ?? '') ? (string)($v['message'] ?? '') : json_encode($v['message'], $flags), $flags);
+            return "function() { console.{$level}($message); return str2json($data) }();";
+        }
 
         return "str2json($data)";
     }
@@ -158,13 +173,16 @@ EOT;
                 try {
                     return $this->{$name} = new \Application\PDA($this->cfg->{$name});
                 } catch (\Exception $e) {
-                    $this->error[$name] = addslashes($e->getMessage());
+                    error_log($e->getMessage());
+                    $this->error[$name] = 'Database unavailable';
                 }
                 break;
             case "acl":
                 return $this->cfg->acl($this->cfg->roles);
             default:
-                if ($this->cfg->{$name})  return $this->cfg->{$name};
+                // get(..., null): в строгом режиме cfg->{$name} бросал «не найден» вместо понятной ошибки ниже
+                $v = $this->cfg->get($name, null);
+                if ($v) return $v;
         }
         throw new \Exception(__CLASS__."->$name property not foudnd!");
     }
@@ -178,8 +196,9 @@ EOT;
      */
     public function __call($name, $arguments)
     {
-        if (is_callable($this->cfg->{$name})) {
-            return call_user_func_array($this->cfg->{$name}->bindTo($this), $arguments);
+        $fn = $this->cfg->get($name, null);
+        if ($fn instanceof \Closure) {
+            return call_user_func_array($fn->bindTo($this), $arguments);
         }
         throw new \Exception(__CLASS__."->$name(...) method not foudnd");
     }

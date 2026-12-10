@@ -44,12 +44,15 @@ class Rest extends \Application\Request
      */
     protected function initParams()
     {
-        if (strpos($_SERVER['CONTENT_TYPE'], 'multipart/form-data') !== FALSE) {
+        $type = $_SERVER['CONTENT_TYPE'] ?? '';
+        if (strpos($type, 'multipart/form-data') !== FALSE) {
             $params = $_POST;
-        } else if (strpos($_SERVER['CONTENT_TYPE'], 'json') !== FALSE) {
-            $params = json_decode($this->RAWRequet(), true);
+        } else if (strpos($type, 'json') !== FALSE) {
+            $params = json_decode((string) $this->RAWRequet(), true);
+            if (!is_array($params)) $params = [];
         } else {
-            mb_parse_str($this->RAWRequet(), $params);
+            $params = [];
+            mb_parse_str((string) $this->RAWRequet(), $params);
         }
 
         $this->params = new \Application\Jsonb($params, ['owner'=> $this, 'assoc'=>true, 'mode'=>\Application\Jsonb::JSON_ALWAYS]);
@@ -83,18 +86,18 @@ class Rest extends \Application\Request
      * @param object \Application\Jsonb $p
      * @return array
      */
-    protected function params4rest(array $fields, $model, $method, \Application\Jsonb $p=null): array
+    protected function params4rest(array $fields, $model, $method, ?\Application\Jsonb $p=null): array
     {
         $result = [];
         $params = is_null($p) ? $this->params : $p;
         if (count($fields)) {
             foreach ($fields as $k => $v) {
                 if (is_array($v['name'])) {
-                    $fields = array_flip($v['name']);
-                    foreach ($fields as $k1 => $v1) {
+                    // раньше здесь перезаписывалась переменная цикла $fields и в неё дописывался мусор
+                    foreach ($v['name'] as $k1) {
                         $value = $params->{$k1};
                         if ((is_null($value) || $value === '') && isset($v['default'])) {
-                            $value = (is_callable($v['default'])) ? call_user_func_array($v['default']->bindTo($this), $this->arguments($v['default'])) : $v['default'];
+                            $value = ($v['default'] instanceof \Closure) ? call_user_func_array($v['default']->bindTo($this), $this->arguments($v['default'], $model, $method)) : $v['default'];
                         }
 
                         $opt = ['name'=>$k1];
@@ -104,12 +107,11 @@ class Rest extends \Application\Request
                         } else {
                             $result[$k1] = $value;
                         }
-                        $fields[] = array_merge($v, $opt);
                     }
                 } else{
                     $value = $params->{$v['name']};
                     if ((is_null($value) || $value === '') && isset($v['default'])) {
-                        $value = (is_callable($v['default'])) ? call_user_func_array($v['default']->bindTo($this), $this->arguments($v['default'],$model, $method)) : $v['default'];
+                        $value = ($v['default'] instanceof \Closure) ? call_user_func_array($v['default']->bindTo($this), $this->arguments($v['default'],$model, $method)) : $v['default'];
                     }
                     $result[(isset($v['alias']) ? $v['alias'] : $v['name'])] = $value;
                 }
@@ -127,7 +129,7 @@ class Rest extends \Application\Request
      * @param string $REQUEST_METHOD
      * @return mixed
      */
-    public function model(array $cfg=[], $params=null, string $REQUEST_METHOD=null)
+    public function model(array $cfg=[], $params=null, ?string $REQUEST_METHOD=null)
     {
         $REQUEST_METHOD = strtolower($REQUEST_METHOD ?? $_SERVER['REQUEST_METHOD']);
         $model = new \Application\Jsonb($cfg, ['owner'=> $this, 'assoc'=>true, 'mode'=>\Application\Jsonb::JSON_ALWAYS]);
@@ -138,8 +140,8 @@ class Rest extends \Application\Request
                 $result->message = 'Отказано в доступе / Permission denied';
             } else {
                 $method = new \Application\Jsonb($method, ['owner'=> $this, 'assoc'=>true, 'mode'=>\Application\Jsonb::JSON_ALWAYS]);
-                if (!is_callable($method->action)) {
-                    $result->message = "//$_SERVER[HTTP_HOST]$_SERVER[REQUEST_URI] action[{$method->action}] not supported";
+                if (!($method->action instanceof \Closure)) {
+                    $result->message = "action[" . (is_scalar($method->action) ? $method->action : gettype($method->action)) . "] not supported";
                 } else {
                     if (is_null($params)) {
                         $arg = $this->arguments($method->action, $model, $method);
@@ -154,6 +156,8 @@ class Rest extends \Application\Request
                         $result->message = $this->error;
                     } else {
                         $result = call_user_func_array($method->action->bindTo($this), $arg);
+                        // модель вернула null — раньше это давало пустой ответ без json
+                        if ($result === null) $result = ['result' => 'ok', 'data' => []];
                     }
                 }
             }
@@ -172,8 +176,15 @@ class Rest extends \Application\Request
     public function run(array $opt=[])
     {
         $result = new \Application\Jsonb(['result'=> 'error', 'message' => 'Methods handler not defined!']);
-        if (isset($opt['route']) && is_callable($opt['route'])) {
-            $result = call_user_func_array($opt['route']->bindTo($this), isset($opt['params']) ? $opt['params'] : []);
+        try {
+            if (isset($opt['route']) && $opt['route'] instanceof \Closure) {
+                // array_values: строковые ключи в PHP 8 стали бы именованными аргументами
+                $result = call_user_func_array($opt['route']->bindTo($this), isset($opt['params']) && is_array($opt['params']) ? array_values($opt['params']) : []);
+            }
+        } catch (\Throwable $e) {
+            // без обработки клиент получал текст фатальной ошибки со стеком (утечка путей и кода)
+            error_log(get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+            $result = ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()];
         }
 
         return $this->response('json', $result);
@@ -217,7 +228,7 @@ class Rest extends \Application\Request
      * @param object \Application\Jsonb $params
      * @return array
      */
-    protected function arguments(callable &$fn, $model, $method, $params=null): array
+    protected function arguments(callable $fn, $model, $method, $params=null): array
     {
         return array_map(function ($item) use ($model, $method, $params) {
         //    $item->value = null;
@@ -238,7 +249,7 @@ class Rest extends \Application\Request
                     } else {
                         // if (is_callable($value)) $item->value = $value->bindTo($this);
                         // else $item->value = $value;
-                        if (is_callable($value)) return $value->bindTo($this);
+                        if ($value instanceof \Closure) return $value->bindTo($this);
                         return $value;
                     }
                }
@@ -265,7 +276,9 @@ class Rest extends \Application\Request
                 try {
                     return $this->{$name} = new \Application\PDA($this->cfg->{$name});
                 } catch (\Exception $e) {
-                    $this->error[$name] = $e->getMessage();
+                    // детали подключения (хост, порт, пользователь) — только в лог, клиенту общий текст
+                    error_log($e->getMessage());
+                    $this->error[$name] = 'Database unavailable';
                 }
                 break;
             case "acl":
@@ -286,9 +299,12 @@ class Rest extends \Application\Request
     public function __call($name, $arguments)
     {
         if ($this->owner && method_exists($this->owner, $name)) {
-            return call_user_func_array($this->owner->{$name}->bindTo($this), $arguments);
-        } elseif (is_callable($this->cfg->{$name})) {
-            return call_user_func_array($this->cfg->{$name}->bindTo($this), $arguments);
+            // раньше читалось СВОЙСТВО $owner->{$name}->bindTo() — у метода такого свойства нет
+            return $this->owner->{$name}(...$arguments);
+        }
+        $fn = $this->cfg->get($name, null);
+        if ($fn instanceof \Closure) {
+            return call_user_func_array($fn->bindTo($this), $arguments);
         }
 
         if (empty($this->error)) throw new \Exception(__CLASS__."->$name(...) method not foudnd");
@@ -305,12 +321,15 @@ class Rest extends \Application\Request
     {
         if (is_null($this->COOKIE)) {
             $this->COOKIE = [];
-            $cookies = $this->header['Cookies'];
+            // заголовок называется Cookie (не Cookies), а fallback — $_SERVER['HTTP_COOKIE']
+            $cookies = $this->header['Cookie'] ?? $this->header['Cookies'] ?? $_SERVER['HTTP_COOKIE'] ?? '';
             if ($cookies && ($a = explode(";", $cookies))) {
                 foreach ($a as $i) {
-                    $pair = explode("=", trim($i));
-                    $key=trim(reset($pair));
-                    $p = trim(end($pair));
+                    // limit 2: значения base64 заканчиваются на '=' и раньше обрезались до пустой строки
+                    $pair = explode("=", trim($i), 2);
+                    $key=trim($pair[0]);
+                    $p = isset($pair[1]) ? trim($pair[1]) : '';
+                    if ($key === '') continue;
                     $this->COOKIE[$key] = null;
                     if ($opt & \Application\Request::BASE64) $this->COOKIE[$key] = base64_decode($p);
                     if ($opt & \Application\Request::OBJECT) {
@@ -361,7 +380,7 @@ class Rest extends \Application\Request
                 header('Cache-Control: must-revalidate');
                 $this->set_response_header();
 
-                if ( is_resource($params['file']) ) {
+                if ( is_array($params) && isset($params['file']) && is_resource($params['file']) ) {
                     fseek($params['file'], 0);
                     fpassthru($params['file']);
                     fclose($params['file']);
@@ -371,13 +390,12 @@ class Rest extends \Application\Request
 
             case 'json': default:
                 header('Content-Description: json data container');
-                header('Content-Type: Application/json; charset=utf-8;');
+                header('Content-Type: application/json; charset=utf-8');
                 header('Access-Control-Max-Age: 0', false);
                 header('Access-Control-Allow-Origin: *', false);
                 //header('Access-Control-Allow-Credentials: true');
                 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, HEAD, OPTIONS, DELETE', false);
                 header('Access-Control-Allow-Headers: Access-Control-Allow-Headers, Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, Access-Control-Request-Headers, Xhr-Version', false);
-                header('Content-Encoding: utf-8');
                 $this->set_response_header();
 
                 switch (gettype($params)) {
@@ -399,10 +417,11 @@ class Rest extends \Application\Request
      * @function crash
      * Crash handler
      *
-     * @param \Exception $e
+     * @param \Throwable $e
      *
      */
-    function crash(\Exception $e){
+    function crash(\Throwable $e){
+        error_log(get_class($e) . ': ' . $e->getMessage());
         echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()]);
         exit;
     }

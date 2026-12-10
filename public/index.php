@@ -11,15 +11,21 @@ namespace Application;
 
 /**
  * Simple PHP backend script for RIA (Rich Internet Application) / SPA (Single-page Application) frontend
- * @param $pattern
- * @param array $options
- * @return string
  */
 
 $route2loader = '/../';
 (require_once __DIR__ . $route2loader .'vendor/autoload.php')->add('Application\\', __DIR__ . $route2loader);
 
-echo (new \Application\View(require(__DIR__ . '/../config.php')))->run();
-
-exit(1);
-?>
+$app = null;
+try {
+    $app = new \Application\View(require(__DIR__ . '/../config.php'));
+    echo $app->run();
+} catch (\Throwable $e) {
+    if ($app instanceof \Application\View) {
+        $app->crash($e);
+    } else {
+        error_log((string) $e);
+        if (!headers_sent()) http_response_code(500);
+        echo 'Internal Server Error';
+    }
+}
