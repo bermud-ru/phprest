@@ -13,3 +13,10 @@
 - **View::xtemplate()**: `$vars = …` вместо `.=` (оставался только последний `tmpl-*`), неэкранированные `id`/`charset`; `View::partial()` вызывал несуществующий `Jsonb::str()`; `getPattern()` через `array_filter(explode())` терял сегмент `"0"` и пропускал `..`.
 - **ACL**: `#[AllowDynamicProperties]` без `\`, `__sleep()`/`__debugInfo()` с неверными возвратами, обращение к `null` при отсутствии группы.
 - `Application/view/index.phtml`: те же исправления, что в phproll.
+
+
+## Раунд 3 (аудит dashboard-web)
+
+- `Rest::response()` учитывает `code` из результата (раньше всегда HTTP 200, в т.ч. для ошибок и `crash()`).
+- `Rest::run()`/`crash()` отдают `clientMessage()` вместо `getMessage()`.
+- CORS: `corsHeaders()` из phproll; убрано сочетание `Allow-Origin: *` + `Allow-Credentials: true`.

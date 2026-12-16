@@ -184,7 +184,7 @@ class Rest extends \Application\Request
         } catch (\Throwable $e) {
             // без обработки клиент получал текст фатальной ошибки со стеком (утечка путей и кода)
             error_log(get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
-            $result = ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()];
+            $result = ['result' => 'error', 'code' => 500, 'message' => $this->clientMessage($e)];
         }
 
         return $this->response('json', $result);
@@ -352,13 +352,13 @@ class Rest extends \Application\Request
      */
     public function response(string $type, $params = null)
     {
-        $code = 200;
+        $code = is_array($params) ? (int) ($params['code'] ?? 200) : 200;
+        if ($code < 100 || $code > 599) $code = 200;
         if (array_key_exists($code, \Application\PHPRoll::HTTP_RESPONSE_CODE))  {
             header("HTTP/1.1 {$code} " . \Application\PHPRoll::HTTP_RESPONSE_CODE[$code], false);
         }
         http_response_code(intval($code));
         header('Expires: '. date('r'), false);
-        header('Access-Control-Allow-Credentials: true');
         header('X-Powered-By: Roll FW '.\Application\PHPRoll::VERSION,true);
 
         if (isset($_SERVER['HTTP_USER_AGENT']) && strstr($_SERVER['HTTP_USER_AGENT'], 'MSIE') == false) {
@@ -392,8 +392,7 @@ class Rest extends \Application\Request
                 header('Content-Description: json data container');
                 header('Content-Type: application/json; charset=utf-8');
                 header('Access-Control-Max-Age: 0', false);
-                header('Access-Control-Allow-Origin: *', false);
-                //header('Access-Control-Allow-Credentials: true');
+                $this->corsHeaders();
                 header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, HEAD, OPTIONS, DELETE', false);
                 header('Access-Control-Allow-Headers: Access-Control-Allow-Headers, Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, Access-Control-Request-Headers, Xhr-Version', false);
                 $this->set_response_header();
@@ -422,7 +421,7 @@ class Rest extends \Application\Request
      */
     function crash(\Throwable $e){
         error_log(get_class($e) . ': ' . $e->getMessage());
-        echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $e->getMessage()]);
+        echo $this->response('json', ['result' => 'error', 'code' => 500, 'message' => $this->clientMessage($e)]);
         exit;
     }
 }
